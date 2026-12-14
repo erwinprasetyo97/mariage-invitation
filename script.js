@@ -264,22 +264,60 @@
       atau SHEET_WEBHOOK_URL belum diisi), otomatis fallback ke
       storageAPI (window.storage / localStorage) sebagai cadangan.
       ============================================================ */
+   // Memuat data lewat tag <script> (JSONP). Cara ini tidak diblokir CORS,
+   // asalkan Apps Script mendukung parameter ?callback= (lihat doGet di .gs).
+   function fetchJsonp(url, timeoutMs = 10000){
+     return new Promise((resolve, reject)=>{
+       const cbName = '__gbCallback_' + Date.now() + '_' + Math.floor(Math.random()*1000);
+       const script = document.createElement('script');
+       let timer = null;
+
+       function cleanup(){
+         clearTimeout(timer);
+         delete window[cbName];
+         script.remove();
+       }
+       window[cbName] = (data)=>{ cleanup(); resolve(data); };
+       script.onerror = ()=>{ cleanup(); reject(new Error('JSONP gagal dimuat')); };
+       timer = setTimeout(()=>{ cleanup(); reject(new Error('JSONP timeout')); }, timeoutMs);
+
+       const sep = url.includes('?') ? '&' : '?';
+       script.src = url + sep + 'callback=' + cbName + '&_=' + Date.now();
+       document.head.appendChild(script);
+     });
+   }
+
    async function loadGuestbook(){
      const listEl = document.getElementById('guestbook-list');
 
      // --- coba ambil dari Google Sheets dulu ---
      if(SHEET_WEBHOOK_URL){
+       let entries = null;
+
+       // Percobaan 1: fetch biasa
        try{
          const res = await fetch(SHEET_WEBHOOK_URL, { method: 'GET' });
          if(res.ok){
-           const entries = await res.json();
-           if(Array.isArray(entries)){
-             renderGuestbook(entries.sort((a,b)=> (b.timestamp||0) - (a.timestamp||0)));
-             return;
-           }
+           const data = await res.json();
+           if(Array.isArray(data)) entries = data;
          }
        }catch(err){
-         console.error('Gagal memuat buku tamu dari Google Sheets, fallback ke storage lokal:', err);
+         console.warn('fetch ke Google Sheets gagal (kemungkinan CORS), mencoba JSONP:', err);
+       }
+
+       // Percobaan 2: JSONP (tidak terkena aturan CORS)
+       if(!entries){
+         try{
+           const data = await fetchJsonp(SHEET_WEBHOOK_URL);
+           if(Array.isArray(data)) entries = data;
+         }catch(err){
+           console.error('Gagal memuat buku tamu dari Google Sheets, fallback ke storage lokal:', err);
+         }
+       }
+
+       if(entries){
+         renderGuestbook(entries.sort((a,b)=> (b.timestamp||0) - (a.timestamp||0)));
+         return;
        }
      }
 
